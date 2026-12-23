@@ -40,6 +40,14 @@ struct Test {
     seconds: Option<f64>,
     report: Option<PathBuf>,
     shot: Option<PathBuf>,
+    /// With `--shot PREFIX`: after the time is up, draw this many pictures with the slider moved from
+    /// the left edge to the right one, each saved as `PREFIX-000.ppm` and so on (for a README animation).
+    sweep: Option<usize>,
+}
+
+/// Slider place of picture `i` of `n` in a sweep: 0 on the first, 1 on the last.
+fn sweep_split(i: usize, n: usize) -> f32 {
+    if n < 2 { 0.5 } else { i as f32 / (n - 1) as f32 }
 }
 
 /// Where to seek to show the frame before the one on screen. A seek shows the first frame at or
@@ -126,6 +134,9 @@ struct App {
     stalled: f64,
     test: Test,
     shot_asked: bool,
+    sweep_at: usize,
+    sweep_placed: bool,
+    sweep_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Scripted inputs fed so far (test report).
     scripted: usize,
     /// The open file dialog, while it is up.
@@ -529,6 +540,35 @@ impl App {
         }
         let Some(limit) = self.test.seconds else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        if let (Some(n), Some(prefix)) = (self.test.sweep, self.test.shot.clone()) {
+            if self.start.elapsed().as_secs_f64() < limit || self.sweep_busy.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if self.sweep_at >= n {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            if !self.sweep_placed {
+                // one drawn frame with the slider in its place, then the picture is taken
+                self.view.split = sweep_split(self.sweep_at, n);
+                self.sweep_placed = true;
+                ctx.request_repaint();
+                return;
+            }
+            self.sweep_placed = false;
+            let file = PathBuf::from(format!("{}-{:03}.ppm", prefix.display(), self.sweep_at));
+            self.sweep_at += 1;
+            self.sweep_busy.store(true, std::sync::atomic::Ordering::SeqCst);
+            let (busy, c) = (self.sweep_busy.clone(), ctx.clone());
+            ctx.request_screenshot(move |image| {
+                let mut out = format!("P6\n{} {}\n255\n", image.width(), image.height()).into_bytes();
+                out.extend(image.pixels().iter().flat_map(|p| [p.r(), p.g(), p.b()]));
+                let _ = std::fs::write(file, out);
+                busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                c.request_repaint();
+            });
+            return;
+        }
         if self.start.elapsed().as_secs_f64() < limit || self.shot_asked {
             return;
         }
@@ -754,6 +794,7 @@ fn main() -> eframe::Result {
             Some("--script") => test.script = parse_script(&value()),
             Some("--report") => test.report = Some(value().into()),
             Some("--shot") => test.shot = Some(value().into()),
+            Some("--sweep") => test.sweep = value().parse().ok(),
             Some("--mode") => mode = value().parse().unwrap_or(0),
             Some("--at") => at = value().parse().unwrap_or(0.0),
             Some("--paused") => playing = false,
@@ -845,6 +886,9 @@ fn main() -> eframe::Result {
                 stalled: 0.0,
                 test,
                 shot_asked: false,
+                sweep_at: 0,
+                sweep_placed: false,
+                sweep_busy: Default::default(),
                 scripted: 0,
                 picking: None,
                 quiet_until: Instant::now(),
@@ -911,6 +955,13 @@ mod tests {
     fn auto_uses_the_strong_gpu_for_pictures_and_video() {
         let (still, video) = (create("auto", false), create("auto", true));
         assert_eq!((still.power_preference, video.power_preference), (PowerPreference::HighPerformance, PowerPreference::HighPerformance));
+    }
+
+    #[test]
+    fn a_sweep_moves_the_slider_from_edge_to_edge() {
+        assert_eq!((sweep_split(0, 5), sweep_split(2, 5), sweep_split(4, 5)), (0.0, 0.5, 1.0));
+        assert!((0..9).map(|i| sweep_split(i, 10)).collect::<Vec<_>>().windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(sweep_split(0, 1), 0.5);
     }
 
     #[test]

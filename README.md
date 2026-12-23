@@ -15,7 +15,7 @@
 
 </div>
 
-![SlideDiff comparing two pictures](docs/slidediff.png)
+![SlideDiff: the slider moving across a picture and a heavily compressed copy of it](docs/slidediff.gif)
 
 SlideDiff compares two images or two videos. It has five modes: Slider, Side by side, Difference, L and R (each side alone). It is fast, and every decoder is built in: no Windows codecs are used, it is one exe, and it works offline. Bad files show an error instead of crashing.
 
@@ -49,7 +49,7 @@ Download `slidediff-setup-<version>.exe` from Releases and run it. It installs f
 
 Drop two files on the window to compare them, or use Open Left and Open Right.
 
-Command line: `slidediff.exe <left> <right>`, `--mode N`, `--at SECONDS`, `--paused`, `--no-loop`, `--software` (no hardware decode), `--gpu auto|high|low`, `--version`. Test options: `--seconds`, `--script`, `--report`, `--shot`.
+Command line: `slidediff.exe <left> <right>`, `--mode N`, `--at SECONDS`, `--paused`, `--no-loop`, `--software` (no hardware decode), `--gpu auto|high|low`, `--version`. Test options: `--seconds`, `--script`, `--report`, `--shot`, `--sweep N` (with `--shot PREFIX`: N pictures with the slider moving across, used for the README animation).
 
 ## Glass
 
