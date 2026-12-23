@@ -1,0 +1,7 @@
+[env]
+# FFmpeg built by tools\build-ffmpeg-static.ps1 (static libraries, only the decoders SlideDiff needs).
+FFMPEG_DIR = { value = "third_party/ffmpeg-static", relative = true }
+
+[target.x86_64-pc-windows-msvc]
+# One self-contained exe; also matches how FFmpeg is built (static C runtime).
+rustflags = ["-C", "target-feature=+crt-static"]

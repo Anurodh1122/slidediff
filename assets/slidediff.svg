@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <clipPath id="shape"><rect width="256" height="256" rx="51.2"/></clipPath>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#be4b16"/><stop offset="1" stop-color="#541c0a"/></linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb064"/><stop offset="1" stop-color="#de6428"/></linearGradient>
+  </defs>
+  <g clip-path="url(#shape)">
+    <rect width="128" height="256" fill="url(#left)"/>
+    <rect x="128" width="128" height="256" fill="url(#right)"/>
+    <rect x="121.3" width="13.4" height="256" fill="#fff"/>
+  </g>
+  <circle cx="128" cy="128" r="43.5" fill="#fff"/>
+  <circle cx="128" cy="128" r="15.4" fill="#b7410e"/>
+</svg>

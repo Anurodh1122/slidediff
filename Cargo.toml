@@ -1,0 +1,25 @@
+[package]
+name = "slidediff"
+version = "0.7.0"
+edition = "2024"
+
+[dependencies]
+bytemuck = "1.25.2"
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
+egui-wgpu = "0.38"
+ffmpeg-the-third = { version = "6", default-features = false, features = ["codec", "format", "software-scaling", "static"] }
+fontdue = "0.9"
+image = "0.25"
+jxl-oxide = { version = "0.12.6", features = ["image", "rayon"] }
+rawler = "0.8.0"
+resvg = "0.51.0"
+rfd = "0.18.0"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+raw-window-handle = "0.6"
+winit = "0.30"
+zune-heic = "0.5.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
