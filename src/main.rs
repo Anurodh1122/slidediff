@@ -158,8 +158,18 @@ impl App {
             video: Some(video),
             ..Default::default()
         };
+        // A new file starts upright.
+        self.view.turns[i] = 0;
         // Restart both so they stay paired.
         self.seek(0.0);
+    }
+
+    /// Turn a picture a quarter clockwise (or back) and fit it again.
+    fn turn(&mut self, i: usize, back: bool) {
+        let t = &mut self.view.turns[i];
+        *t = (*t + if back { 3 } else { 1 }) & 3;
+        self.view.zoom = 1.0;
+        self.view.pan = [0.0, 0.0];
     }
 
     fn duration(&self) -> f64 {
@@ -320,7 +330,16 @@ impl App {
         }
         if pressed(Key::S) {
             self.sides.swap(0, 1);
+            self.view.turns.swap(0, 1);
             self.seek(self.clock);
+        }
+        // Q turns the left picture, E the right one; Shift turns back.
+        let back = ctx.input(|i| i.modifiers.shift);
+        if pressed(Key::Q) {
+            self.turn(0, back);
+        }
+        if pressed(Key::E) {
+            self.turn(1, back);
         }
         if pressed(Key::N) {
             self.view.smooth = !self.view.smooth;
@@ -494,6 +513,7 @@ impl App {
                     self.seek(self.clock);
                 }
                 bar::Act::Fullscreen => ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full)),
+                bar::Act::Turn(i) => self.turn(i, false),
                 bar::Act::Fit => {
                     self.view.zoom = 1.0;
                     self.view.pan = [0.0, 0.0];
@@ -516,8 +536,9 @@ impl App {
 
     /// The zoom at which the first picture shows one source pixel per screen pixel.
     fn one_to_one(&self) -> Option<f32> {
-        let (w, _) = self.sizes()[0].or(self.sizes()[1])?;
-        let aspect = self.aspects()[usize::from(self.sizes()[0].is_none())];
+        let k = usize::from(self.sizes()[0].is_none());
+        let (w, _) = self.view.shown(k, self.sizes()[k]?);
+        let aspect = self.aspects()[k];
         let mut v = self.view;
         v.zoom = 1.0;
         Some(v.density(w, aspect))
@@ -860,7 +881,7 @@ fn main() -> eframe::Result {
             cc.egui_ctx.set_visuals(v);
             let mut app = App {
                 sides: Default::default(),
-                view: View { split: 0.5, mode, gain: 4.0, canvas: [1.0; 2], zoom: 1.0, pan: [0.0; 2], smooth: false },
+                view: View { split: 0.5, mode, gain: 4.0, canvas: [1.0; 2], zoom: 1.0, pan: [0.0; 2], smooth: false, turns: [0; 2] },
                 hw,
                 playing,
                 looping,

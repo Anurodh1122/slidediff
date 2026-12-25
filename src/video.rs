@@ -74,7 +74,7 @@ pub struct Video {
 }
 
 impl Video {
-    pub fn open(path: PathBuf, hw: bool, wake: impl Fn() + Send + 'static) -> Self {
+    pub fn open(path: PathBuf, hw: bool, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let (tx, rx) = sync_channel(3);
         let (seek_tx, seek_rx) = std::sync::mpsc::channel();
         let wanted = Arc::new(AtomicU32::new(0));
@@ -167,6 +167,8 @@ fn open_decoder(stream: &ff::format::stream::Stream, hw: bool) -> Result<ff::dec
             if ffi::av_hwdevice_ctx_create(&mut dev, kind, ptr::null(), ptr::null_mut(), 0) >= 0 {
                 (*c).hw_device_ctx = dev; // freed with the codec context
                 (*c).get_format = Some(pick_d3d11);
+                // Frames waiting for the download thread stay out of the decoder's pool.
+                (*c).extra_hw_frames = 6;
             }
         }
     }
@@ -188,7 +190,7 @@ fn decode(
     tx: &SyncSender<Msg>,
     seek_rx: Receiver<(u32, f64)>,
     wanted: &AtomicU32,
-    wake: &dyn Fn(),
+    wake: &(dyn Fn() + Sync),
 ) -> Result<(), ff::Error> {
     let mut input = ff::format::input(&path)?;
     let duration = (input.duration().max(0) as f64) / f64::from(ffi::AV_TIME_BASE);
@@ -207,15 +209,102 @@ fn decode(
     };
     let codec = dec.codec().map(|c| c.name().to_string()).unwrap_or_default();
 
+    std::thread::scope(|scope| {
+        let (jtx, jrx) = sync_channel::<Job>(2);
+        let worker = scope.spawn(move || download_worker(jrx, tx, wanted, wake));
+        let r = decode_loop(&mut input, &mut dec, index, tb, start, duration, &codec, tx, seek_rx, wanted, &jtx);
+        drop(jtx);
+        let _ = worker.join();
+        r
+    })
+}
+
+/// Work for the download thread: a decoded frame (still on the GPU when hardware) or an end mark.
+enum Job {
+    Frame(ff::frame::Video, f64, u32),
+    End(u32),
+}
+
+/// Downloads hardware frames to system memory and converts them, one behind the decoder, so the
+/// copy overlaps with decoding the next frame. Frames of an older seek are dropped undownloaded.
+fn download_worker(jrx: Receiver<Job>, tx: &SyncSender<Msg>, wanted: &AtomicU32, wake: &(dyn Fn() + Sync)) {
+    let mut scaler: Option<(Pixel, u32, u32, scaling::Context)> = None;
+    let mut sw = ff::frame::Video::empty();
+    let mut stats = [0.0f64; 3];
+    while let Ok(job) = jrx.recv() {
+        match job {
+            Job::End(g) => {
+                if tx.send(Msg::End(g)).is_err() {
+                    return;
+                }
+                wake();
+            }
+            Job::Frame(frame, pts, gen_) => {
+                if wanted.load(Ordering::SeqCst) != gen_ {
+                    continue;
+                }
+                let t0 = std::time::Instant::now();
+                let src: &ff::frame::Video = if frame.format() == Pixel::D3D11 {
+                    // The download buffer is reused from frame to frame (no 25 MB allocation each time).
+                    if unsafe { ffi::av_hwframe_transfer_data(sw.as_mut_ptr(), frame.as_ptr(), 0) } < 0 {
+                        let _ = tx.send(Msg::Error("cannot open: hardware download failed".into()));
+                        wake();
+                        return;
+                    }
+                    &sw
+                } else {
+                    &frame
+                };
+                let t1 = std::time::Instant::now();
+                let out = match to_nv12(src, &frame, pts, gen_, &mut scaler) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        let _ = tx.send(Msg::Error(format!("cannot open: {e}")));
+                        wake();
+                        return;
+                    }
+                };
+                let t2 = std::time::Instant::now();
+                if tx.send(Msg::Frame(out)).is_err() {
+                    return;
+                }
+                if std::env::var_os("SBS_TRACE").is_some() {
+                    stats[0] += (t1 - t0).as_secs_f64();
+                    stats[1] += (t2 - t1).as_secs_f64();
+                    stats[2] += 1.0;
+                    if stats[2] >= 120.0 {
+                        eprintln!(
+                            "download thread per frame: transfer {:.1} ms, convert/copy {:.1} ms",
+                            stats[0] / stats[2] * 1e3, stats[1] / stats[2] * 1e3
+                        );
+                        stats = [0.0; 3];
+                    }
+                }
+                wake();
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_loop(
+    input: &mut ff::format::context::Input,
+    dec: &mut ff::decoder::Video,
+    index: usize,
+    tb: f64,
+    start: f64,
+    duration: f64,
+    codec: &str,
+    tx: &SyncSender<Msg>,
+    seek_rx: Receiver<(u32, f64)>,
+    wanted: &AtomicU32,
+    jtx: &SyncSender<Job>,
+) -> Result<(), ff::Error> {
     let mut gen_ = 0u32;
     let mut skip_until = f64::MIN;
-    let mut scaler: Option<(Pixel, u32, u32, scaling::Context)> = None;
     let mut frame = ff::frame::Video::empty();
-    let mut sw = ff::frame::Video::empty();
     let mut sent_info = false;
-    let mut stats = [0.0f64; 4];
     let mut pending: Option<(u32, f64)> = None;
-
     'outer: loop {
         // Handle the newest pending seek.
         loop {
@@ -228,7 +317,7 @@ fn decode(
         if let Some((g, t)) = pending.take() {
             // The first request at time zero needs no seek; still images cannot seek at all.
             if !(sent_info == false && t == 0.0) {
-                seek_to(&mut input, t + start)?;
+                seek_to(input, t + start)?;
                 dec.flush();
             }
             gen_ = g;
@@ -264,64 +353,38 @@ fn decode(
             if pts < skip_until {
                 continue;
             }
-            let t0 = std::time::Instant::now();
-            let hardware = frame.format() == Pixel::D3D11;
-            let src: &ff::frame::Video = if hardware {
-                // The download buffer is reused from frame to frame (no 25 MB allocation each time).
-                unsafe {
-                    if ffi::av_hwframe_transfer_data(sw.as_mut_ptr(), frame.as_ptr(), 0) < 0 {
-                        return Err(ff::Error::External);
-                    }
-                }
-                &sw
-            } else {
-                &frame
-            };
             if !sent_info {
                 sent_info = true;
                 let _ = tx.send(Msg::Info(Info {
                     duration,
-                    hardware,
-                    codec: codec.clone(),
-                    size: (src.width(), src.height()),
+                    hardware: frame.format() == Pixel::D3D11,
+                    codec: codec.to_string(),
+                    size: (frame.width(), frame.height()),
                     still: false,
                     note: String::new(),
                 }));
             }
-            let t1 = std::time::Instant::now();
-            let out = to_nv12(src, &frame, pts, gen_, &mut scaler)?;
-            let t2 = std::time::Instant::now();
-            if tx.send(Msg::Frame(out)).is_err() {
+            // Hand the decoded frame over; the decoder gets a fresh one on the next call.
+            let mut job = ff::frame::Video::empty();
+            unsafe { ffi::av_frame_move_ref(job.as_mut_ptr(), frame.as_mut_ptr()) };
+            if jtx.send(Job::Frame(job, pts, gen_)).is_err() {
                 return Ok(());
             }
-            if std::env::var_os("SBS_TRACE").is_some() {
-                stats[0] += (t1 - t0).as_secs_f64();
-                stats[1] += (t2 - t1).as_secs_f64();
-                stats[2] += t2.elapsed().as_secs_f64();
-                stats[3] += 1.0;
-                if stats[3] >= 120.0 {
-                    eprintln!(
-                        "decode thread per frame: transfer {:.1} ms, convert/copy {:.1} ms, send wait {:.1} ms",
-                        stats[0] / stats[3] * 1e3, stats[1] / stats[3] * 1e3, stats[2] / stats[3] * 1e3
-                    );
-                    stats = [0.0; 4];
-                }
-            }
-            wake();
         }
 
         if eof {
             if !sent_info && gen_ <= 1 {
                 return Err(ff::Error::InvalidData);
             }
-            let _ = tx.send(Msg::End(gen_));
-            wake();
+            if jtx.send(Job::End(gen_)).is_err() {
+                return Ok(());
+            }
             // Sleep until asked to seek again.
             match seek_rx.recv() {
                 Ok(s) => {
                     pending = Some(s);
                     // A finished decoder must be flushed even for time zero.
-                    seek_to(&mut input, s.1 + start)?;
+                    seek_to(input, s.1 + start)?;
                     dec.flush();
                 }
                 Err(_) => return Ok(()),
@@ -329,6 +392,7 @@ fn decode(
         }
     }
 }
+
 
 /// Colour matrix (0 BT.601, 1 BT.709, 2 BT.2020) and transfer curve (0 SDR, 1 PQ, 2 HLG) from the
 /// stream's tags; untagged video follows its size.
@@ -413,6 +477,20 @@ fn to_nv12(
 mod tests {
     use super::*;
     use ff::color::{Space, TransferCharacteristic as T};
+
+    #[test]
+    fn download_thread_skips_frames_of_an_old_seek() {
+        let (jtx, jrx) = sync_channel(4);
+        let (tx, rx) = sync_channel(4);
+        let wanted = AtomicU32::new(2);
+        jtx.send(Job::Frame(ff::frame::Video::empty(), 0.0, 1)).unwrap();
+        jtx.send(Job::End(2)).unwrap();
+        drop(jtx);
+        download_worker(jrx, &tx, &wanted, &|| {});
+        drop(tx);
+        let got: Vec<_> = rx.iter().collect();
+        assert!(matches!(got.as_slice(), [Msg::End(2)]));
+    }
 
     #[test]
     fn hdr_tags_select_bt2020_and_the_right_curve() {

@@ -46,6 +46,8 @@ pub enum Act {
     Offset(f64),
     Fit,
     Fullscreen,
+    /// Turn a side a quarter clockwise.
+    Turn(usize),
 }
 
 pub struct Built {
@@ -125,7 +127,7 @@ impl Bar {
             let offset_w = if i.video { 150.0 + GAP } else { 0.0 };
             let play = if i.video { 44.0 } else { 0.0 };
             let loop_w = if i.video { 44.0 } else { 0.0 };
-            let row_w = play + loop_w + button_width("Open Left") + button_width("Open Right") + mode_w + offset_w + fit + 44.0 + (4.0 + 2.0 * f32::from(i.video)) * GAP;
+            let row_w = play + loop_w + button_width("Open Left") + button_width("Open Right") + 2.0 * button_width("Turn L") + mode_w + offset_w + fit + 44.0 + (6.0 + 2.0 * f32::from(i.video)) * GAP;
             let w = (row_w + pad * 2.0).min(cw - 24.0).max(320.0);
             let x = (cw - w) / 2.0;
             let y = ch - 16.0 - h;
@@ -173,6 +175,13 @@ impl Bar {
                 put(&mut f, bw, &mut |f, r| {
                     if f.button(id(("open", n)), r, name, Variant::Glass) {
                         acts.push(Act::Open(n));
+                    }
+                });
+            }
+            for (n, name) in ["Turn L", "Turn R"].into_iter().enumerate() {
+                put(&mut f, button_width(name), &mut |f, r| {
+                    if f.button(id(("turn", n)), r, name, Variant::Glass) {
+                        acts.push(Act::Turn(n));
                     }
                 });
             }
@@ -308,6 +317,33 @@ mod tests {
                 });
                 assert!(found, "no Fit: video {video}, mode {mode}");
             }
+        }
+    }
+
+    /// Each side has a Turn button, and the panel still fits a 1280 px window with them
+    /// (2026-12-25: a file stored sideways could not be turned).
+    #[test]
+    fn each_side_has_a_turn_button_and_the_panel_still_fits() {
+        for video in [false, true] {
+            let mut bar = Bar::new().expect("no system font");
+            let mut input = Input {
+                canvas: [1280.0, 760.0], scale: 1.0, pointer: None, pressed: false, released: false,
+                full: false, clock: 0.0, duration: if video { 10.0 } else { 0.0 }, playing: false, looping: true,
+                video, mode: 0, gain: 4.0, offset: 0.0, show_bar: true, tags: Default::default(),
+            };
+            let [x, y, w, h] = bar.build(&input).bar.expect("no bar");
+            assert!(x >= 12.0 && x + w <= 1268.0, "video {video}: {w} wide");
+            let mut turned = [false; 2];
+            for dx in (0..w as u32).step_by(6) {
+                input.pointer = Some([x + dx as f32, y + h - 36.0]);
+                (input.pressed, input.released) = (true, true);
+                for a in bar.build(&input).acts {
+                    if let Act::Turn(n) = a {
+                        turned[n] = true;
+                    }
+                }
+            }
+            assert_eq!(turned, [true, true], "video {video}");
         }
     }
 

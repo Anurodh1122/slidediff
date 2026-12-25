@@ -39,6 +39,8 @@ pub struct Gpu {
     linear_target: bool,
     /// The device can sample 16-bit normalised textures (needed for 10-bit video).
     deep_ok: bool,
+    /// Reused buffer for the 10-bit to 8-bit fallback.
+    scratch: Vec<u8>,
 }
 
 fn texture(d: &wgpu::Device, w: u32, h: u32, levels: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
@@ -77,6 +79,23 @@ fn side(d: &wgpu::Device, w: u32, h: u32, levels: u32, deep: bool) -> Side {
         serial: 0,
         info: [1.0, 1.0, 0.0, 0.0],
         extra: [1.0, 0.0, 0.0, 0.0],
+    }
+}
+
+/// The high byte of every 16-bit little-endian sample, written into a reused buffer.
+fn high_bytes(src: &[u8], dst: &mut Vec<u8>) {
+    dst.clear();
+    dst.extend(src.chunks_exact(2).map(|c| c[1]));
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn high_bytes_keeps_top_byte_and_reuses_buffer() {
+        let mut v = vec![9u8; 64];
+        super::high_bytes(&[1, 2, 3, 4, 5, 6], &mut v);
+        assert_eq!(v, [2, 4, 6]);
+        assert!(v.capacity() >= 64);
     }
 }
 
@@ -165,7 +184,7 @@ impl Gpu {
         let wall_bind = self::bind(d, &wall_pipeline, &wall_uniforms, &sampler, &sides);
         let glass = Layer::new(d, state.target_format, (2, 2));
         let deep_ok = d.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
-        Self { pipeline, uniforms, sampler, sides, bind, wall_pipeline, wall_uniforms, wall_bind, glass, linear_target: state.target_format.is_srgb(), deep_ok }
+        Self { pipeline, uniforms, sampler, sides, bind, wall_pipeline, wall_uniforms, wall_bind, glass, linear_target: state.target_format.is_srgb(), deep_ok, scratch: Vec::new() }
     }
 }
 
@@ -218,9 +237,10 @@ impl egui_wgpu::CallbackTrait for Draw {
                         upload(q, &s.uv, 0, uv, f.w * 2, f.w / 2, f.h / 2);
                     } else if *frame_deep {
                         // No 16-bit textures here: keep the top 8 of the 10 bits.
-                        let top = |v: &[u8]| v.iter().skip(1).step_by(2).copied().collect::<Vec<u8>>();
-                        upload(q, &s.y, 0, &top(y), f.w, f.w, f.h);
-                        upload(q, &s.uv, 0, &top(uv), f.w, f.w / 2, f.h / 2);
+                        high_bytes(y, &mut g.scratch);
+                        upload(q, &s.y, 0, &g.scratch, f.w, f.w, f.h);
+                        high_bytes(uv, &mut g.scratch);
+                        upload(q, &s.uv, 0, &g.scratch, f.w, f.w / 2, f.h / 2);
                     } else {
                         upload(q, &s.y, 0, y, f.w, f.w, f.h);
                         upload(q, &s.uv, 0, uv, f.w, f.w / 2, f.h / 2);
@@ -240,21 +260,25 @@ impl egui_wgpu::CallbackTrait for Draw {
         let mut lod = [0.0f32; 4];
         for i in 0..2 {
             info[i][0] = aspects[i];
-            if let (Some((w, _)), true) = (sizes[i], g.sides[i].rgba) {
-                let density = v.density(w, aspects[i]);
+            if let (Some(size), true) = (sizes[i], g.sides[i].rgba) {
+                let density = v.density(v.shown(i, size).0, aspects[i]);
                 info[i][2] = f32::from(density <= 1.001 && !v.smooth);
                 lod[i] = density.max(1.0).log2();
             }
         }
         let cell = v.cell();
+        let mut extra = [g.sides[0].extra, g.sides[1].extra];
+        for i in 0..2 {
+            extra[i][2] = f32::from(v.turns[i] & 3);
+        }
         let data: [[f32; 4]; 8] = [
             [v.split, v.mode as f32, v.gain, cell[0] / cell[1]],
             info[0],
             info[1],
             [v.zoom, v.pan[0], v.pan[1], g.linear_target as u8 as f32],
             lod,
-            g.sides[0].extra,
-            g.sides[1].extra,
+            extra[0],
+            extra[1],
             [v.canvas[0], v.canvas[1], self.glass.as_ref().map_or(1.0, |g| g.scale), 0.0],
         ];
         q.write_buffer(&g.uniforms, 0, bytemuck::cast_slice(&data));

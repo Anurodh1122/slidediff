@@ -42,6 +42,7 @@ Download `slidediff-setup-<version>.exe` from Releases and run it. It installs f
 | Left / Right | Seek 5 seconds back / forward |
 | , and . | Step one frame back / forward |
 | S | Swap the two sides |
+| Q / E | Turn the left / right picture a quarter clockwise (Shift turns back); also the Turn L and Turn R buttons |
 | N | Smooth or sharp scaling |
 | Z | Actual pixels |
 | R | Reset zoom and pan |

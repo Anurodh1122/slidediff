@@ -49,8 +49,13 @@ impl std::fmt::Display for LoadError {
 
 pub fn load(path: &Path) -> Result<Still, LoadError> {
     // A decoder bug on an odd file must not take the app down.
-    std::panic::catch_unwind(|| load_any(path))
-        .unwrap_or_else(|_| Err(LoadError::Broken("the decoder failed on this file".into())))
+    let t = std::time::Instant::now();
+    let r = std::panic::catch_unwind(|| load_any(path))
+        .unwrap_or_else(|_| Err(LoadError::Broken("the decoder failed on this file".into())));
+    if std::env::var_os("SBS_TRACE").is_some() {
+        eprintln!("still load {:.0} ms  {}", t.elapsed().as_secs_f64() * 1e3, path.display());
+    }
+    r
 }
 
 fn load_any(path: &Path) -> Result<Still, LoadError> {
@@ -397,6 +402,7 @@ fn finish(mut rgba: RgbaImage, format: String, mut note: String) -> Result<Still
         note = format!("reduced from {w}×{h}");
     }
     // Mip chain, so that a large picture shown small does not shimmer.
+    let t = std::time::Instant::now();
     let mut mips = vec![rgba];
     loop {
         let last = mips.last().unwrap();
@@ -406,6 +412,9 @@ fn finish(mut rgba: RgbaImage, format: String, mut note: String) -> Result<Still
         }
         let next = half(last);
         mips.push(next);
+    }
+    if std::env::var_os("SBS_TRACE").is_some() {
+        eprintln!("  mip chain {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
     }
     Ok(Still { mips, format, note })
 }

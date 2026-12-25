@@ -9,7 +9,7 @@ struct U {
     v: vec4<f32>,
     // mip level A, mip level B
     l: vec4<f32>,
-    // per side: 16-bit scale, transfer curve (0 SDR, 1 PQ, 2 HLG)
+    // per side: 16-bit scale, transfer curve (0 SDR, 1 PQ, 2 HLG), clockwise quarter turns
     c: vec4<f32>,
     d: vec4<f32>,
     // canvas width px, height px, physical px per logical px
@@ -108,6 +108,14 @@ fn place(p: vec2<f32>, cell_aspect: f32, aspect: f32) -> vec2<f32> {
     return q + u.v.yz + vec2<f32>(0.5);
 }
 
+// Where a picture turned k quarter turns clockwise comes from in the stored picture (layout.rs `unturn`).
+fn turn(t: vec2<f32>, k: f32) -> vec2<f32> {
+    if k < 0.5 { return t; }
+    if k < 1.5 { return vec2<f32>(t.y, 1.0 - t.x); }
+    if k < 2.5 { return vec2<f32>(1.0 - t.x, 1.0 - t.y); }
+    return vec2<f32>(1.0 - t.y, t.x);
+}
+
 fn inside(t: vec2<f32>) -> bool { return all(t >= vec2<f32>(0.0)) && all(t <= vec2<f32>(1.0)); }
 
 @fragment
@@ -119,8 +127,8 @@ fn fs(v: V) -> @location(0) vec4<f32> {
         use_b = v.uv.x > 0.5;
         p.x = fract(v.uv.x * 2.0);
     }
-    let ta = place(p, u.p.w, u.a.x);
-    let tb = place(p, u.p.w, u.b.x);
+    let ta = turn(place(p, u.p.w, u.a.x), u.c.z);
+    let tb = turn(place(p, u.p.w, u.b.x), u.d.z);
     // Checkerboard behind transparent pixels.
     let tile = floor(v.pos.xy / 10.0);
     let backdrop = vec3<f32>(select(0.16, 0.24, (i32(tile.x + tile.y) & 1) == 1));
